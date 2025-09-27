@@ -1,0 +1,568 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SaaS Multi-Tenant Notes App</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f8fafc;
+        }
+        .container {
+            max-width: 1000px;
+        }
+        .note-card {
+            transition: all 0.3s ease;
+            cursor: pointer;
+        }
+        .note-card:hover {
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+            transform: translateY(-2px);
+        }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col items-center p-4 sm:p-8">
+    <div id="app" class="container w-full bg-white shadow-xl rounded-xl p-6 sm:p-8">
+        <!-- Content will be rendered here by JavaScript -->
+    </div>
+
+    <script>
+        // --- Simulated Backend (Database & API Logic) ---
+
+        // 1. Simulated Database (In-Memory)
+        // Safely retrieve the environment-provided app ID to avoid Temporal Dead Zone errors when accessing the global '__app_id'.
+        const APP_ID = typeof window.__app_id !== 'undefined' ? window.__app_id : 'default-app-id';
+
+        const _db = {
+            tenants: [],
+            users: [],
+            notes: [],
+            nextId: 1,
+        };
+
+        const TENANT_PLAN = {
+            FREE: 'FREE',
+            PRO: 'PRO'
+        };
+
+        const ROLE = {
+            ADMIN: 'ADMIN',
+            MEMBER: 'MEMBER'
+        };
+
+        const FREE_PLAN_LIMIT = 3;
+
+        // 2. Data Seeding Function
+        function seedDatabase() {
+            // Clear existing data (for re-runs)
+            _db.tenants = [];
+            _db.users = [];
+            _db.notes = [];
+            _db.nextId = 1;
+
+            const tenantsData = [
+                { id: _db.nextId++, slug: 'acme', name: 'Acme Corp', plan: TENANT_PLAN.FREE },
+                { id: _db.nextId++, slug: 'globex', name: 'Globex Inc', plan: TENANT_PLAN.PRO },
+            ];
+            _db.tenants.push(...tenantsData);
+
+            const usersData = [
+                // Acme Users
+                { id: _db.nextId++, email: 'admin@acme.test', password: 'password', role: ROLE.ADMIN, tenantId: 1 },
+                { id: _db.nextId++, email: 'user@acme.test', password: 'password', role: ROLE.MEMBER, tenantId: 1 },
+                // Globex Users
+                { id: _db.nextId++, email: 'admin@globex.test', password: 'password', role: ROLE.ADMIN, tenantId: 2 },
+                { id: _db.nextId++, email: 'user@globex.test', password: 'password', role: ROLE.MEMBER, tenantId: 2 },
+            ];
+            _db.users.push(...usersData);
+
+            // Initial Acme Notes (testing free limit enforcement)
+            _db.notes.push(
+                { id: _db.nextId++, title: 'Acme Note 1 (Free)', content: 'First note content.', tenantId: 1, userId: 1, createdAt: Date.now() - 300000 },
+                { id: _db.nextId++, title: 'Acme Note 2 (Free)', content: 'Second note content.', tenantId: 1, userId: 2, createdAt: Date.now() - 200000 },
+                { id: _db.nextId++, title: 'Acme Note 3 (Free)', content: 'Third note content (Limit hit).', tenantId: 1, userId: 1, createdAt: Date.now() - 100000 },
+            );
+
+            // Initial Globex Notes (testing isolation)
+            _db.notes.push(
+                { id: _db.nextId++, title: 'Globex Project Alpha', content: 'Unlimited notes on Pro plan.', tenantId: 2, userId: 3, createdAt: Date.now() - 50000 },
+                { id: _db.nextId++, title: 'Globex HR Policy', content: 'Sensitive company data.', tenantId: 2, userId: 4, createdAt: Date.now() - 10000 },
+            );
+        }
+
+        // 3. Simple JWT Simulation (Non-Secure for Demo)
+        const JWT_SECRET = 'super-secret-key'; // Simulated secret
+        let jwtToken = null;
+        let currentUser = null; // Decoded JWT payload
+
+        function generateToken(payload) {
+            const header = btoa(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
+            const tokenPayload = btoa(JSON.stringify(payload));
+            // Signature is just a placeholder for this simulation
+            const signature = btoa(JWT_SECRET);
+            return `${header}.${tokenPayload}.${signature}`;
+        }
+
+        function verifyToken(token) {
+            if (!token) return null;
+            try {
+                const parts = token.split('.');
+                if (parts.length !== 3) return null;
+                const payload = JSON.parse(atob(parts[1]));
+                // In a real app, we'd verify the signature here.
+                return payload;
+            } catch (e) {
+                console.error("JWT verification failed:", e);
+                return null;
+            }
+        }
+
+        // 4. API Request Handler (Simulates Server-Side Logic)
+        async function handleRequest(method, path, body = {}) {
+            console.log(`API Call: ${method} ${path}`, body);
+
+            // --- Health Endpoint ---
+            if (path === '/health') {
+                return { status: 200, data: { status: 'ok' } };
+            }
+
+            // --- Login Endpoint ---
+            if (path === '/login' && method === 'POST') {
+                const { email, password } = body;
+                const user = _db.users.find(u => u.email === email && u.password === password);
+
+                if (user) {
+                    const payload = {
+                        userId: user.id,
+                        email: user.email,
+                        role: user.role,
+                        tenantId: user.tenantId,
+                        tenantSlug: _db.tenants.find(t => t.id === user.tenantId).slug
+                    };
+                    const token = generateToken(payload);
+                    return { status: 200, data: { token } };
+                }
+                return { status: 401, data: { error: 'Invalid credentials' } };
+            }
+
+            // --- AUTHENTICATION & CONTEXT MIDDLEWARE ---
+            const token = jwtToken;
+            currentUser = verifyToken(token);
+            if (!currentUser) {
+                return { status: 401, data: { error: 'Authentication required' } };
+            }
+            const { tenantId, role, tenantSlug } = currentUser;
+
+            // --- Notes API (CRUD) ---
+            if (path === '/notes') {
+                // List (GET /notes)
+                if (method === 'GET') {
+                    const notes = _db.notes.filter(n => n.tenantId === tenantId);
+                    const tenant = _db.tenants.find(t => t.id === tenantId);
+                    return { status: 200, data: { notes, tenant } };
+                }
+                // Create (POST /notes)
+                if (method === 'POST') {
+                    if (role !== ROLE.ADMIN && role !== ROLE.MEMBER) {
+                        return { status: 403, data: { error: 'Forbidden: Only members and admins can create notes' } };
+                    }
+                    const tenant = _db.tenants.find(t => t.id === tenantId);
+                    const currentNoteCount = _db.notes.filter(n => n.tenantId === tenantId).length;
+
+                    // Subscription Gating Enforcement
+                    if (tenant.plan === TENANT_PLAN.FREE && currentNoteCount >= FREE_PLAN_LIMIT) {
+                        return { status: 403, data: { error: `Free plan limited to ${FREE_PLAN_LIMIT} notes. Upgrade to Pro.` } };
+                    }
+
+                    const newNote = {
+                        id: _db.nextId++,
+                        title: body.title,
+                        content: body.content,
+                        tenantId: tenantId, // Tenant Isolation enforced
+                        userId: currentUser.userId,
+                        createdAt: Date.now()
+                    };
+                    _db.notes.push(newNote);
+                    return { status: 201, data: newNote };
+                }
+            }
+
+            // Retrieve, Update, Delete (GET/PUT/DELETE /notes/:id)
+            if (path.startsWith('/notes/')) {
+                const noteId = parseInt(path.split('/')[2]);
+                const noteIndex = _db.notes.findIndex(n => n.id === noteId);
+
+                if (noteIndex === -1) {
+                    return { status: 404, data: { error: 'Note not found' } };
+                }
+
+                // Tenant Isolation Enforcement
+                if (_db.notes[noteIndex].tenantId !== tenantId) {
+                    // Return 404 for security to avoid leaking information about other tenants' data
+                    console.warn(`Isolation Breach Attempt: User ${currentUser.email} tried to access note ${noteId} from tenant ${_db.notes[noteIndex].tenantId}`);
+                    return { status: 404, data: { error: 'Note not found' } };
+                }
+
+                // Retrieve (GET)
+                if (method === 'GET') {
+                    return { status: 200, data: _db.notes[noteIndex] };
+                }
+
+                // Update (PUT)
+                if (method === 'PUT') {
+                    if (role !== ROLE.ADMIN && role !== ROLE.MEMBER) {
+                        return { status: 403, data: { error: 'Forbidden: Only members and admins can update notes' } };
+                    }
+                    _db.notes[noteIndex].title = body.title || _db.notes[noteIndex].title;
+                    _db.notes[noteIndex].content = body.content || _db.notes[noteIndex].content;
+                    return { status: 200, data: _db.notes[noteIndex] };
+                }
+
+                // Delete (DELETE)
+                if (method === 'DELETE') {
+                    if (role !== ROLE.ADMIN && role !== ROLE.MEMBER) {
+                        return { status: 403, data: { error: 'Forbidden: Only members and admins can delete notes' } };
+                    }
+                    const deletedNote = _db.notes.splice(noteIndex, 1)[0];
+                    return { status: 200, data: { message: 'Note deleted', deletedNote } };
+                }
+            }
+
+            // --- Upgrade Endpoint ---
+            if (path.startsWith('/tenants/') && path.endsWith('/upgrade') && method === 'POST') {
+                const requestedSlug = path.split('/')[2];
+
+                // Role Restriction
+                if (role !== ROLE.ADMIN) {
+                    return { status: 403, data: { error: 'Forbidden: Only tenant admins can upgrade subscriptions' } };
+                }
+
+                // Tenant Isolation (Admin can only upgrade their own tenant)
+                if (requestedSlug !== tenantSlug) {
+                    return { status: 403, data: { error: 'Forbidden: Cannot upgrade another tenant' } };
+                }
+
+                const tenantIndex = _db.tenants.findIndex(t => t.slug === requestedSlug);
+                if (tenantIndex === -1) {
+                    return { status: 404, data: { error: 'Tenant not found' } };
+                }
+
+                _db.tenants[tenantIndex].plan = TENANT_PLAN.PRO;
+                return { status: 200, data: { message: `Tenant ${requestedSlug} upgraded to PRO plan successfully.` } };
+            }
+
+            return { status: 404, data: { error: 'Not Found' } };
+        }
+
+
+        // --- Frontend (View & Routing) ---
+
+        // Helper to show custom message boxes instead of alert()
+        function showMessage(type, message) {
+            const msgBox = document.getElementById('message-box');
+            if (!msgBox) return;
+
+            msgBox.innerHTML = `
+                <div class="p-3 mb-4 rounded-lg text-sm font-medium ${type === 'error' ? 'bg-red-100 text-red-700' : 'bg-green-100 text-green-700'}">
+                    ${message}
+                </div>
+            `;
+            setTimeout(() => { msgBox.innerHTML = ''; }, 5000);
+        }
+
+        // --- View Handlers ---
+
+        function renderLogin() {
+            document.getElementById('app').innerHTML = `
+                <div class="flex flex-col items-center justify-center min-h-[50vh]">
+                    <h1 class="text-3xl font-bold text-gray-800 mb-6">SaaS Notes Login</h1>
+                    <div class="w-full max-w-sm p-6 bg-gray-50 rounded-lg shadow-md border border-gray-200">
+                        <div id="message-box"></div>
+                        <form id="login-form">
+                            <div class="mb-4">
+                                <label for="email" class="block text-sm font-medium text-gray-700 mb-1">Email (e.g., admin@acme.test)</label>
+                                <input type="email" id="email" name="email" required placeholder="Enter email"
+                                    class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500">
+                            </div>
+                            <div class="mb-6">
+                                <label for="password" class="block text-sm font-medium text-gray-700 mb-1">Password</label>
+                                <input type="password" id="password" name="password" required value="password" placeholder="Enter password"
+                                    class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500">
+                            </div>
+                            <button type="submit" class="w-full bg-indigo-600 text-white py-2 rounded-lg font-semibold hover:bg-indigo-700 transition duration-150 shadow-lg shadow-indigo-200">
+                                Log In
+                            </button>
+                        </form>
+                        <p class="mt-4 text-xs text-gray-500 text-center">
+                            Use predefined accounts: admin@acme.test, user@acme.test, admin@globex.test, user@globex.test (all password: password).
+                        </p>
+                    </div>
+                </div>
+            `;
+
+            document.getElementById('login-form').addEventListener('submit', async (e) => {
+                e.preventDefault();
+                const email = document.getElementById('email').value;
+                const password = document.getElementById('password').value;
+
+                const response = await handleRequest('POST', '/login', { email, password });
+
+                if (response.status === 200) {
+                    jwtToken = response.data.token;
+                    // Store token in localStorage for persistence (simulating cookie/session)
+                    localStorage.setItem(`${APP_ID}_jwt`, jwtToken);
+                    showMessage('success', 'Login successful! Redirecting...');
+                    setTimeout(renderNotesPage, 500);
+                } else {
+                    showMessage('error', response.data.error);
+                }
+            });
+        }
+
+        async function renderNotesPage() {
+            if (!currentUser) {
+                // Should re-verify token if coming from a direct URL or refresh
+                jwtToken = localStorage.getItem(`${APP_ID}_jwt`);
+                currentUser = verifyToken(jwtToken);
+            }
+
+            if (!currentUser) {
+                // If verification fails, redirect to login
+                return renderLogin();
+            }
+
+            const response = await handleRequest('GET', '/notes');
+            if (response.status !== 200) {
+                showMessage('error', `Error fetching notes: ${response.data.error}`);
+                // In case of 401, redirect to login
+                if (response.status === 401) {
+                     logout();
+                }
+                return;
+            }
+
+            const { notes, tenant } = response.data;
+            const isFreePlan = tenant.plan === TENANT_PLAN.FREE;
+            const noteCount = notes.length;
+            const noteLimitReached = isFreePlan && noteCount >= FREE_PLAN_LIMIT;
+            const isAdmin = currentUser.role === ROLE.ADMIN;
+
+            const headerHTML = `
+                <header class="mb-8 border-b pb-4 flex flex-col sm:flex-row justify-between items-start sm:items-center">
+                    <div>
+                        <h1 class="text-3xl font-bold text-gray-800">
+                            Notes Dashboard
+                        </h1>
+                        <p class="text-sm text-gray-600 mt-1">
+                            Logged in as: <span class="font-semibold">${currentUser.email}</span>
+                            (${currentUser.role} of <span class="text-indigo-600 font-semibold">${tenant.name} (${tenant.slug})</span>)
+                        </p>
+                    </div>
+                    <div class="mt-4 sm:mt-0 flex items-center space-x-4">
+                        <span class="px-3 py-1 text-xs font-semibold rounded-full ${isFreePlan ? 'bg-yellow-100 text-yellow-800' : 'bg-green-100 text-green-800'}">
+                            Plan: ${tenant.plan}
+                        </span>
+                        <button onclick="logout()" class="text-sm text-red-600 hover:text-red-800 transition duration-150">
+                            Log Out
+                        </button>
+                    </div>
+                </header>
+            `;
+
+            const subscriptionInfoHTML = `
+                <div class="mb-8 p-4 rounded-lg ${isFreePlan ? 'bg-indigo-50 border border-indigo-200' : 'bg-green-50 border border-green-200'}">
+                    <h3 class="text-lg font-semibold text-gray-800 mb-2">
+                        Subscription Status
+                    </h3>
+                    <p class="text-sm text-gray-600">
+                        ${isFreePlan
+                            ? `You are on the <span class="font-bold text-indigo-600">FREE Plan</span>. You have <span class="font-bold">${noteCount}</span> of ${FREE_PLAN_LIMIT} notes used.`
+                            : `You are on the <span class="font-bold text-green-600">PRO Plan</span> with unlimited notes.`
+                        }
+                    </p>
+                    ${isFreePlan && isAdmin ? `
+                        <button onclick="upgradeTenant('${tenant.slug}')" class="mt-3 bg-indigo-600 text-white text-sm py-2 px-4 rounded-lg font-medium hover:bg-indigo-700 transition duration-150 shadow-md">
+                            Upgrade to Pro Now
+                        </button>
+                    ` : isFreePlan && !isAdmin ? `
+                        <p class="mt-3 text-sm text-indigo-700 font-medium">Ask your Admin (${_db.users.find(u => u.tenantId === tenant.id && u.role === ROLE.ADMIN).email}) to upgrade to Pro.</p>
+                    ` : ''}
+                </div>
+            `;
+
+            const noteListHTML = notes.length > 0
+                ? notes.map(note => `
+                    <div id="note-${note.id}" class="note-card bg-white p-4 border border-gray-200 rounded-xl shadow-sm flex justify-between items-start space-x-4">
+                        <div class="flex-grow">
+                            <h4 class="text-base font-semibold text-gray-900">${note.title}</h4>
+                            <p class="text-sm text-gray-600 mt-1 line-clamp-2">${note.content}</p>
+                            <p class="text-xs text-gray-400 mt-2">By User ID: ${note.userId}</p>
+                        </div>
+                        <div class="flex space-x-2">
+                            <button onclick="editNote(${note.id})" class="text-blue-500 hover:text-blue-700 transition p-1">
+                                <!-- Edit Icon (Lucide) -->
+                                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-square-pen"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+                            </button>
+                            <button onclick="deleteNote(${note.id})" class="text-red-500 hover:text-red-700 transition p-1">
+                                <!-- Trash Icon (Lucide) -->
+                                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-trash-2"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg>
+                            </button>
+                        </div>
+                    </div>
+                `).join('')
+                : '<p class="text-gray-500 italic">No notes found for your tenant. Start by creating one!</p>';
+
+
+            const createFormHTML = `
+                <div class="mt-8 pt-6 border-t border-gray-200">
+                    <h3 class="text-xl font-semibold text-gray-800 mb-4">
+                        ${noteLimitReached ? 'Note Creation Disabled' : 'Create a New Note'}
+                    </h3>
+                    ${noteLimitReached ? `
+                        <div class="p-4 bg-red-100 border border-red-300 text-red-700 rounded-lg">
+                            You have reached your Free Plan limit of ${FREE_PLAN_LIMIT} notes. Please upgrade to Pro to create more.
+                        </div>
+                    ` : `
+                        <form id="create-note-form">
+                            <div class="mb-4">
+                                <input type="text" id="note-title" placeholder="Note Title" required
+                                    class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500">
+                            </div>
+                            <div class="mb-4">
+                                <textarea id="note-content" placeholder="Note Content" rows="3" required
+                                    class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 resize-none"></textarea>
+                            </div>
+                            <button type="submit" class="bg-green-600 text-white py-2 px-5 rounded-lg font-semibold hover:bg-green-700 transition duration-150 shadow-md shadow-green-200">
+                                Save Note
+                            </button>
+                        </form>
+                    `}
+                </div>
+            `;
+
+            document.getElementById('app').innerHTML = `
+                ${headerHTML}
+                <div id="message-box"></div>
+                ${subscriptionInfoHTML}
+                <h2 class="text-2xl font-bold text-gray-800 mb-4">Your Notes (${noteCount} total)</h2>
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    ${noteListHTML}
+                </div>
+                ${createFormHTML}
+            `;
+
+            // Attach event listener for note creation
+            if (!noteLimitReached) {
+                document.getElementById('create-note-form').addEventListener('submit', async (e) => {
+                    e.preventDefault();
+                    const title = document.getElementById('note-title').value;
+                    const content = document.getElementById('note-content').value;
+
+                    const response = await handleRequest('POST', '/notes', { title, content });
+
+                    if (response.status === 201) {
+                        showMessage('success', 'Note created successfully!');
+                        // Refresh the page content
+                        renderNotesPage();
+                    } else {
+                        showMessage('error', `Note creation failed: ${response.data.error}`);
+                    }
+                });
+            }
+        }
+
+        async function deleteNote(id) {
+            // NOTE: Using window.confirm() here for brevity, but a custom modal should be used in production.
+            if (!window.confirm(`Are you sure you want to delete Note ID ${id}?`)) {
+                return;
+            }
+
+            const response = await handleRequest('DELETE', `/notes/${id}`);
+            if (response.status === 200) {
+                showMessage('success', 'Note deleted successfully.');
+                renderNotesPage();
+            } else {
+                showMessage('error', `Deletion failed: ${response.data.error}`);
+            }
+        }
+
+        async function editNote(id) {
+            // Placeholder for Edit logic. In a real app, this would open a modal/new page.
+            showMessage('info', `Simulating Edit for Note ID ${id}. Check console for details.`);
+
+            const noteResponse = await handleRequest('GET', `/notes/${id}`);
+            if (noteResponse.status !== 200) {
+                showMessage('error', `Could not fetch note: ${noteResponse.data.error}`);
+                return;
+            }
+
+            const note = noteResponse.data;
+            // NOTE: Using window.prompt() here for brevity, but a custom modal should be used in production.
+            const newTitle = window.prompt(`Edit Title for Note ID ${id}:`, note.title);
+            const newContent = window.prompt(`Edit Content for Note ID ${id}:`, note.content);
+
+            if (newTitle === null && newContent === null) return; // Cancelled
+
+            const updateResponse = await handleRequest('PUT', `/notes/${id}`, { title: newTitle || note.title, content: newContent || note.content });
+
+            if (updateResponse.status === 200) {
+                showMessage('success', 'Note updated successfully.');
+                renderNotesPage();
+            } else {
+                showMessage('error', `Update failed: ${updateResponse.data.error}`);
+            }
+        }
+
+
+        async function upgradeTenant(slug) {
+            const response = await handleRequest('POST', `/tenants/${slug}/upgrade`);
+
+            if (response.status === 200) {
+                showMessage('success', response.data.message + " Refreshing...");
+                // Update the local tenant plan and re-render
+                const tenantIndex = _db.tenants.findIndex(t => t.slug === slug);
+                if (tenantIndex !== -1) {
+                    _db.tenants[tenantIndex].plan = TENANT_PLAN.PRO;
+                }
+                setTimeout(renderNotesPage, 500);
+            } else {
+                showMessage('error', `Upgrade failed: ${response.data.error}`);
+            }
+        }
+
+        function logout() {
+            jwtToken = null;
+            currentUser = null;
+            localStorage.removeItem(`${APP_ID}_jwt`);
+            showMessage('info', 'Logged out.');
+            renderLogin();
+        }
+
+        // --- Initial Application Setup & Routing ---
+
+        function initApp() {
+            seedDatabase();
+            console.log('Database seeded with tenants, users, and initial notes.');
+            console.log('Check Health Endpoint:', handleRequest('GET', '/health'));
+
+            // Check for existing token and attempt to authenticate
+            jwtToken = localStorage.getItem(`${APP_ID}_jwt`);
+            currentUser = verifyToken(jwtToken);
+
+            if (currentUser) {
+                renderNotesPage();
+            } else {
+                renderLogin();
+            }
+        }
+
+        // Start the application
+        window.onload = initApp;
+
+    </script>
+</body>
+</html>
